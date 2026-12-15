@@ -1,0 +1,145 @@
+apiVersion: mindxdl.gitee.com/v1
+kind: AscendJob
+metadata:
+  name: ${ACJOB_NAME}
+  namespace: ${ACJOB_NAMESPACE}
+  annotations:
+    # sp-block 必须等于申请的 NPU 芯片总数 = NPU/节点 × (Master + Worker)
+    sp-block: "${ACJOB_SP_BLOCK}"
+  labels:
+    framework: pytorch
+    fault-scheduling: "force"
+    fault-retry-times: "0"
+    ring-controller.atlas: ascend-910b
+    subHealthyStrategy: "ignore"
+spec:
+  schedulerName: volcano
+  runPolicy:
+    backoffLimit: 1
+    schedulingPolicy:
+      minAvailable: ${ACJOB_MIN_AVAILABLE}
+      queue: ${ACJOB_QUEUE}
+  successPolicy: AllWorkers
+  replicaSpecs:
+    Master:
+      replicas: 1
+      restartPolicy: Never
+      template:
+        metadata:
+          labels:
+            ring-controller.atlas: ascend-910b
+        spec:
+          priorityClassName: ${ACJOB_PRIORITY_CLASS}
+          terminationGracePeriodSeconds: 60
+          automountServiceAccountToken: false
+          hostNetwork: true
+          hostIPC: true
+          nodeSelector:
+            accelerator-type: ${ACJOB_ACCELERATOR_TYPE}
+            accelerator: ${ACJOB_ACCELERATOR}
+            host-arch: ${ACJOB_HOST_ARCH}
+            zone: ${ACJOB_ZONE}
+          containers:
+            - name: ascend
+              image: '${ACJOB_IMAGE}'
+              imagePullPolicy: IfNotPresent
+              command: ["/bin/bash", "-c"]
+              workingDir: "${ACJOB_WORKING_DIR_MASTER}"
+              args:
+                - "${ACJOB_COMMAND_MASTER}"
+              ports:
+                - containerPort: 60350
+                  name: ascendjob-port
+                - containerPort: 6666
+                  name: ray-port
+                - containerPort: 8888
+                  name: ray-dash-port
+              resources:
+                limits:
+                  huawei.com/Ascend910: ${ACJOB_NPU_PER_POD}
+                requests:
+                  huawei.com/Ascend910: ${ACJOB_NPU_PER_POD}
+              volumeMounts:
+                - name: ascend-driver
+                  mountPath: /usr/local/Ascend/driver
+                - name: dshm
+                  mountPath: /dev/shm
+                - name: localtime
+                  mountPath: /etc/localtime
+                - name: data
+                  mountPath: ${ACJOB_HPFS_PATH}
+          volumes:
+            - name: dshm
+              emptyDir:
+                medium: Memory
+                sizeLimit: ${ACJOB_DSHM_SIZE}
+            - name: ascend-driver
+              hostPath:
+                path: /usr/local/Ascend/driver
+            - name: localtime
+              hostPath:
+                path: /etc/localtime
+            - name: data
+              hostPath:
+                path: ${ACJOB_HPFS_PATH}
+    Worker:
+      replicas: ${ACJOB_WORKER_REPLICAS}
+      restartPolicy: Never
+      template:
+        metadata:
+          labels:
+            ring-controller.atlas: ascend-910b
+        spec:
+          priorityClassName: ${ACJOB_PRIORITY_CLASS}
+          terminationGracePeriodSeconds: 60
+          automountServiceAccountToken: false
+          hostNetwork: true
+          hostIPC: true
+          nodeSelector:
+            accelerator-type: ${ACJOB_ACCELERATOR_TYPE}
+            accelerator: ${ACJOB_ACCELERATOR}
+            host-arch: ${ACJOB_HOST_ARCH}
+            zone: ${ACJOB_ZONE}
+          containers:
+            - name: ascend
+              image: '${ACJOB_IMAGE}'
+              imagePullPolicy: IfNotPresent
+              command: ["/bin/bash", "-c"]
+              workingDir: "${ACJOB_WORKING_DIR_WORKER}"
+              args:
+                - "${ACJOB_COMMAND_WORKER}"
+              ports:
+                - containerPort: 60350
+                  name: ascendjob-port
+                - containerPort: 6666
+                  name: ray-port
+                - containerPort: 8888
+                  name: ray-dash-port
+              resources:
+                limits:
+                  huawei.com/Ascend910: ${ACJOB_NPU_PER_POD}
+                requests:
+                  huawei.com/Ascend910: ${ACJOB_NPU_PER_POD}
+              volumeMounts:
+                - name: ascend-driver
+                  mountPath: /usr/local/Ascend/driver
+                - name: dshm
+                  mountPath: /dev/shm
+                - name: localtime
+                  mountPath: /etc/localtime
+                - name: data
+                  mountPath: ${ACJOB_HPFS_PATH}
+          volumes:
+            - name: dshm
+              emptyDir:
+                medium: Memory
+                sizeLimit: ${ACJOB_DSHM_SIZE}
+            - name: ascend-driver
+              hostPath:
+                path: /usr/local/Ascend/driver
+            - name: localtime
+              hostPath:
+                path: /etc/localtime
+            - name: data
+              hostPath:
+                path: ${ACJOB_HPFS_PATH}

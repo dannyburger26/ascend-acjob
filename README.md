@@ -1,0 +1,142 @@
+# ascend-acjob
+
+申请 / 释放 **AscendJob（MindXDL）** 容器的命令行工具 —— 把「1 Master + N Worker 占几台 NPU 机器」这件事做成一条命令。
+
+容器默认只是 `sleep Infinity`：**申请到 NPU 配额但不占显存**，之后 `acjob.sh exec` 进去自己起服务（vLLM / 训练 / 评测都行）。
+
+## 依赖
+
+- `bash`（3.2+）、`envsubst`（gettext）、`kubectl`（能访问集群；需要提权时用 `-k "sudo kubectl"`）
+- 集群里已装 MindXDL（`ascendjobs.mindxdl.gitee.com` CRD）+ volcano 调度器
+
+## 快速开始
+
+```bash
+# 申请 4 台（1 Master + 3 Worker，每台 16 卡）
+./acjob.sh create -n my-job -i taphub.ai.com/library/vllm-ascend:0.32-tokenizer-cache-xing4
+
+./acjob.sh status -n my-job          # 看 acjob + pod
+./acjob.sh exec   -n my-job          # 进 Master 容器
+./acjob.sh delete -n my-job          # 释放
+```
+
+先看渲染出来的 yaml 再提交：
+
+```bash
+./acjob.sh render -n my-job -i <镜像> | head -40
+./acjob.sh create -n my-job -i <镜像> --dry-run
+```
+
+## 命令
+
+| 命令 | 作用 |
+|---|---|
+| `create` | 申请 acjob（pod 一起建） |
+| `delete` | 释放（`--ignore-not-found`，不存在也不报错） |
+| `recreate` | 先删后建 —— **换镜像 / 改规格用这个** |
+| `render` | 只渲染 yaml 打印，不提交 |
+| `status` | acjob + pod 状态 |
+| `why` | Pending 时看 Master pod 的调度事件（`describe` 尾部） |
+| `exec` | 进 `<name>-master-0` |
+| `ls` | 列出该 namespace 下所有 acjob |
+| `free` | 列出该 zone 里**没有被任何 pod 占用**的节点（判断还能不能凑出 4 台） |
+
+## 常用选项
+
+| 选项 | 说明 | 默认 |
+|---|---|---|
+| `-n, --name` | acjob 名字（k8s 规则：小写字母 / 数字 / 连字符，≤63；**创建后不能改**） | 必填 |
+| `-i, --image` | 容器镜像 | 必填 |
+| `-N, --namespace` | namespace | `lql` |
+| `-w, --workers` | Worker 副本数（总节点数 = 1 + workers） | `3` |
+| `-b, --sp-block` | sp-block | `NPU/节点 × (1+workers)` |
+| `-a, --min-available` | minAvailable | `1 + workers` |
+| `-z, --zone` | nodeSelector 的 zone | `nlp-exp` |
+| `-p, --profile` | 额外加载 `profiles/<name>.env` | — |
+| `-k, --kubectl` | kubectl 命令 | `kubectl` |
+| `--no-default-profile` | 不加载 `profiles/default.env` | — |
+| `--dry-run` | 只渲染不提交 | — |
+
+**优先级（从低到高）**：内置默认 → `profiles/default.env` → `--profile <name>` → 环境变量 `ACJOB_*` → 命令行参数。
+
+```bash
+# 用 2 节点 profile（sp-block 32，比 4 节点好调度）
+./acjob.sh create -p 2node -n my-job-2n -i <镜像>
+
+# 提权
+./acjob.sh ls -k "sudo kubectl"
+
+# 环境变量写法（脚本里常用）
+ACJOB_NAME=my-job ACJOB_IMAGE=<镜像> ACJOB_WORKER_REPLICAS=1 ./acjob.sh create
+```
+
+## 可配置项（环境变量 / profile）
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `ACJOB_NAMESPACE` | `lql` | namespace |
+| `ACJOB_QUEUE` | `default` | volcano 队列 |
+| `ACJOB_ZONE` | `nlp-exp` | nodeSelector `zone` |
+| `ACJOB_ACCELERATOR_TYPE` | `module-a3-16` | nodeSelector `accelerator-type` |
+| `ACJOB_ACCELERATOR` | `huawei-Ascend910` | nodeSelector `accelerator` |
+| `ACJOB_HOST_ARCH` | `huawei-arm` | nodeSelector `host-arch` |
+| `ACJOB_NPU_PER_POD` | `16` | 每个 pod 的 `huawei.com/Ascend910`（requests = limits） |
+| `ACJOB_DSHM_SIZE` | `500Gi` | `/dev/shm`（Memory emptyDir） |
+| `ACJOB_PRIORITY_CLASS` | `system-cluster-critical` | priorityClassName |
+| `ACJOB_HPFS_PATH` | `/hpfs` | hostPath + 容器内挂载点 |
+| `ACJOB_COMMAND_MASTER` / `_WORKER` | `echo 1; sleep Infinity;` | 容器启动命令（**别用双引号**） |
+| `ACJOB_WORKING_DIR_MASTER` / `_WORKER` | `<repo>/pnode`、`<repo>/dnode`（不存在则用仓库根） | `workingDir`，**必须是宿主机上真实存在的目录** |
+| `ACJOB_TEMPLATE` | `templates/ascendjob.yaml` | 模板路径 |
+
+## 常见问题
+
+**1. pod 一直 `Pending`**
+
+```bash
+./acjob.sh why  -n my-job     # 看 FailedScheduling 原文
+./acjob.sh free -z nlp-exp    # 看还剩几台整机空闲
+```
+
+- `Insufficient huawei.com/Ascend910` → 空闲整机不够
+- 提到 `sp-block` / super-pod → 凑不出**同一个 super-pod** 的 N 台（`sp-block` 要求这些卡同属一个 super-pod）→ 等别人释放，或改用 `-p 2node`
+
+**2. 想换镜像**
+
+Pod 的镜像字段虽然可以 `kubectl set image`，但我们的 pod 是 `restartPolicy: Never`，容器被 kill 后 kubelet 可能不重启；而且 AscendJob operator 可能把 spec 刷回去。**稳妥做法是 `recreate`**：
+
+```bash
+./acjob.sh recreate -n my-job -i <新镜像>
+```
+
+（会短暂释放 NPU 再重新申请，节点紧张时可能抢不回来；注意 IP 会变。）
+
+**3. acjob 删了但 pod 还在**
+
+```bash
+kubectl get pod -n <ns> | grep <name>          # 看是 Terminating 还是残留
+kubectl delete pod -n <ns> <pod 名>            # 残留就手动删
+```
+
+**4. `workingDir` 不存在 → `CreateContainerConfigError`**
+
+`workingDir` 走 hostPath，宿主机上必须真实存在。默认用仓库下的 `pnode` / `dnode`，没有就用仓库根目录；也可以显式指定 `ACJOB_WORKING_DIR_MASTER=/hpfs/xxx`。
+
+**5. `sp-block` 怎么算**
+
+`sp-block = 每节点 NPU 数 × (1 + Worker 数)`。4 台 × 16 卡 = `64`；2 台 × 16 卡 = `32`。填错会在调度时凑不出 super-pod（脚本会 warn）。
+
+## 目录结构
+
+```
+ascend-acjob/
+├── acjob.sh                  # CLI 入口
+├── templates/ascendjob.yaml  # AscendJob 模板（envsubst 渲染）
+└── profiles/
+    ├── default.env           # 默认 profile（集群/节点/资源）
+    └── 2node.env             # 2 节点示例
+```
+
+## 安全说明
+
+- profile 文件只按 `KEY=VALUE` 解析、只接受 `ACJOB_*` / `KUBECTL`，**不会 source 执行任意代码**
+- 仓库里不要放任何凭据（kubeconfig / token / 私有仓库密码）；镜像拉取凭据走集群的 imagePullSecret
