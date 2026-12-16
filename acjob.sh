@@ -172,6 +172,19 @@ fi
 for v in $VARS; do export "$v"; done
 KUBECTL_CMD=($KUBECTL)
 
+# ---------- nodeSelector：只渲染非空项 ----------
+# 旧集群/新集群标签不同（比如旧集群只有 zone=nlp-others，没有 accelerator-type），
+# 填空值会要求节点带空标签导致 NodeAffinity 失败，所以空项直接不输出。
+ACJOB_NODE_SELECTOR=""
+for kv in "accelerator-type=$ACJOB_ACCELERATOR_TYPE" "accelerator=$ACJOB_ACCELERATOR" "host-arch=$ACJOB_HOST_ARCH" "zone=$ACJOB_ZONE"; do
+  k="${kv%%=*}"; v="${kv#*=}"
+  if [ -n "$v" ]; then
+    ACJOB_NODE_SELECTOR="${ACJOB_NODE_SELECTOR}            ${k}: ${v}
+"
+  fi
+done
+export ACJOB_NODE_SELECTOR
+
 # ---------- 可选：容器启动时自动打 patch ----------
 # ACJOB_PATCH_FILE  容器内可见的 patch 路径（必须落在已挂载的 /hpfs 上）
 #                   只给文件名时，自动解析成 <仓库>/patches/<文件名>

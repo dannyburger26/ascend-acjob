@@ -35,10 +35,7 @@ spec:
           hostNetwork: true
           hostIPC: true
           nodeSelector:
-            accelerator-type: ${ACJOB_ACCELERATOR_TYPE}
-            accelerator: ${ACJOB_ACCELERATOR}
-            host-arch: ${ACJOB_HOST_ARCH}
-            zone: ${ACJOB_ZONE}
+${ACJOB_NODE_SELECTOR}
           containers:
             - name: ascend
               image: '${ACJOB_IMAGE}'
@@ -96,10 +93,7 @@ spec:
           hostNetwork: true
           hostIPC: true
           nodeSelector:
-            accelerator-type: ${ACJOB_ACCELERATOR_TYPE}
-            accelerator: ${ACJOB_ACCELERATOR}
-            host-arch: ${ACJOB_HOST_ARCH}
-            zone: ${ACJOB_ZONE}
+${ACJOB_NODE_SELECTOR}
           containers:
             - name: ascend
               image: '${ACJOB_IMAGE}'
