@@ -27,6 +27,30 @@
 ./acjob.sh create -n my-job -i <镜像> --dry-run
 ```
 
+## 申请训练 + vLLM（DSpark 场景）
+
+一键申请 4 台（2 训练 + 2 vLLM，各 2 节点），命名 `tele-<项目>-dspark-yfb-<用途>-2node`：
+
+```bash
+# 先看渲染 yaml（不提交）
+DRY_RUN=1 ./apply-dspark.sh taphub.ai.com/library/vllm-ascend:0.27-xxx
+
+# 提交
+./apply-dspark.sh taphub.ai.com/library/vllm-ascend:0.27-xxx
+```
+
+- `tele-xing4-dspark-yfb-train-2node`：训练（1 Master + 1 Worker，torchrun 双节点）
+- `tele-xing4-dspark-yfb-vllm-2node`：vLLM（2 台独立单机）
+
+脚本会打印进容器命令（exec master / kubectl worker）。也可手动分别 create：
+
+```bash
+./acjob.sh create -p 2node -n tele-xing4-dspark-yfb-train-2node -i <镜像>
+./acjob.sh create -p 2node -n tele-xing4-dspark-yfb-vllm-2node  -i <镜像>
+```
+
+> `apply-dspark.sh` 支持 `IMAGE` / `TRAIN_NAME` / `VLLM_NAME` 环境变量覆盖默认命名。
+
 ## 命令
 
 | 命令 | 作用 |
@@ -130,6 +154,7 @@ kubectl delete pod -n <ns> <pod 名>            # 残留就手动删
 ```
 ascend-acjob/
 ├── acjob.sh                  # CLI 入口
+├── apply-dspark.sh           # 一键申请 DSpark 训练 + vLLM 容器（各 2 节点）
 ├── templates/ascendjob.yaml  # AscendJob 模板（envsubst 渲染）
 └── profiles/
     ├── default.env           # 默认 profile（集群/节点/资源）
