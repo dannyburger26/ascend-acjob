@@ -20,7 +20,8 @@ PROFILE_DIR="${PROFILE_DIR:-$SCRIPT_DIR/profiles}"
 VARS="ACJOB_NAME ACJOB_NAMESPACE ACJOB_IMAGE ACJOB_SP_BLOCK ACJOB_MIN_AVAILABLE \
 ACJOB_WORKER_REPLICAS ACJOB_NPU_PER_POD ACJOB_QUEUE ACJOB_ZONE ACJOB_ACCELERATOR_TYPE \
 ACJOB_ACCELERATOR ACJOB_HOST_ARCH ACJOB_PRIORITY_CLASS ACJOB_DSHM_SIZE ACJOB_HPFS_PATH \
-ACJOB_COMMAND_MASTER ACJOB_COMMAND_WORKER ACJOB_WORKING_DIR_MASTER ACJOB_WORKING_DIR_WORKER"
+ACJOB_COMMAND_MASTER ACJOB_COMMAND_WORKER ACJOB_WORKING_DIR_MASTER ACJOB_WORKING_DIR_WORKER \
+ACJOB_PATCH_FILE ACJOB_PATCH_DIR"
 
 usage() {
   cat <<'EOF'
@@ -56,6 +57,7 @@ usage() {
           ACJOB_ACCELERATOR_TYPE ACJOB_ACCELERATOR ACJOB_HOST_ARCH ACJOB_PRIORITY_CLASS
           ACJOB_DSHM_SIZE ACJOB_HPFS_PATH ACJOB_COMMAND_MASTER ACJOB_COMMAND_WORKER
           ACJOB_WORKING_DIR_MASTER ACJOB_WORKING_DIR_WORKER ACJOB_TEMPLATE KUBECTL
+          ACJOB_PATCH_FILE（容器内 patch 路径，设了就自动打）ACJOB_PATCH_DIR（默认 /vllm-workspace/vllm-ascend）
 EOF
 }
 
@@ -138,6 +140,8 @@ set_default ACJOB_COMMAND_MASTER 'echo 1; sleep Infinity;'
 set_default ACJOB_COMMAND_WORKER 'echo 1; sleep Infinity;'
 set_default ACJOB_WORKING_DIR_MASTER ""
 set_default ACJOB_WORKING_DIR_WORKER ""
+set_default ACJOB_PATCH_FILE ""
+set_default ACJOB_PATCH_DIR "/vllm-workspace/vllm-ascend"
 set_default KUBECTL kubectl
 TEMPLATE="${ACJOB_TEMPLATE:-$SCRIPT_DIR/templates/ascendjob.yaml}"
 
@@ -167,6 +171,29 @@ fi
 
 for v in $VARS; do export "$v"; done
 KUBECTL_CMD=($KUBECTL)
+
+# ---------- 可选：容器启动时自动打 patch ----------
+# ACJOB_PATCH_FILE  容器内可见的 patch 路径（必须落在已挂载的 /hpfs 上）
+#                   只给文件名时，自动解析成 <仓库>/patches/<文件名>
+# ACJOB_PATCH_DIR   打 patch 的目标目录（默认 /vllm-workspace/vllm-ascend）
+# 优先 git apply，失败再退回 patch -p1 -N（已打过会跳过）；任何失败都不阻止容器起来，
+# 结果看 kubectl logs <pod> 里的 [acjob-patch] 行。
+if [ -n "$ACJOB_PATCH_FILE" ]; then
+  if [[ "$ACJOB_PATCH_FILE" != */* ]]; then
+    ACJOB_PATCH_FILE="$SCRIPT_DIR/patches/$ACJOB_PATCH_FILE"
+  fi
+  if [ ! -f "$ACJOB_PATCH_FILE" ]; then
+    echo "[warn] patch 文件不存在: $ACJOB_PATCH_FILE" >&2
+  fi
+  case "$ACJOB_PATCH_FILE" in
+    "$ACJOB_HPFS_PATH"/*) ;;
+    *) echo "[warn] patch 不在 $ACJOB_HPFS_PATH 下，容器里可能读不到: $ACJOB_PATCH_FILE" >&2 ;;
+  esac
+  PATCH_PREFIX="echo 1; cd $ACJOB_PATCH_DIR && { git apply $ACJOB_PATCH_FILE || patch -p1 -N < $ACJOB_PATCH_FILE || echo [acjob-patch] FAILED; }; echo [acjob-patch] done; "
+  ACJOB_COMMAND_MASTER="${PATCH_PREFIX}${ACJOB_COMMAND_MASTER}"
+  ACJOB_COMMAND_WORKER="${PATCH_PREFIX}${ACJOB_COMMAND_WORKER}"
+  export ACJOB_COMMAND_MASTER ACJOB_COMMAND_WORKER
+fi
 
 require() {
   if [ -z "$2" ]; then

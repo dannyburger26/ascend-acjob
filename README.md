@@ -111,6 +111,42 @@ ACJOB_NAME=my-job ACJOB_IMAGE=<镜像> ACJOB_WORKER_REPLICAS=1 ./acjob.sh create
 | `ACJOB_COMMAND_MASTER` / `_WORKER` | `echo 1; sleep Infinity;` | 容器启动命令（**别用双引号**） |
 | `ACJOB_WORKING_DIR_MASTER` / `_WORKER` | `<repo>/pnode`、`<repo>/dnode`（不存在则用仓库根） | `workingDir`，**必须是宿主机上真实存在的目录** |
 | `ACJOB_TEMPLATE` | `templates/ascendjob.yaml` | 模板路径 |
+| `ACJOB_PATCH_FILE` | 空（不打 patch） | 容器启动时自动应用的 patch，**必须是容器内可见的路径**（放 `/hpfs` 上） |
+| `ACJOB_PATCH_DIR` | `/vllm-workspace/vllm-ascend` | 打 patch 的目标目录（patch 里的 `a/` `b/` 前缀按 `-p1` 处理） |
+
+## 容器启动时自动打 patch
+
+设了 `ACJOB_PATCH_FILE`，容器起来后会**先打 patch 再 `sleep Infinity`**（Master / Worker 都会打）：
+
+```bash
+# patch 放在仓库的 patches/ 目录里（已随仓库提交，容器通过 /hpfs 挂载能直接读到）
+# 只给文件名即可，脚本自动解析成 <仓库>/patches/<文件名>
+ACJOB_PATCH_FILE=0001-fix-tree-use-torch.argmax-to-bypass-buggy-block-redu.patch \
+  ./acjob.sh create -w 1 -b 32 -a 2 -n my-job -i <镜像> -k "sudo kubectl"
+```
+
+仓库自带 patch：
+
+| 文件 | 作用 |
+|---|---|
+| `patches/0001-fix-tree-use-torch.argmax-to-bypass-buggy-block-redu.patch` | 修 tree spec decode：用 `torch.argmax` 绕过有 bug 的 Triton block reduction（`vllm_ascend/worker/v2/spec_decode/rejection_sampler_utils.py`） |
+
+> 也可以给绝对路径（必须落在 `/hpfs` 下，容器才读得到）；脚本会在不满足时打 `[warn]`。
+
+实际执行的命令（拼在 `ACJOB_COMMAND_*` 前面）：
+
+```bash
+echo 1; cd $ACJOB_PATCH_DIR && { git apply $ACJOB_PATCH_FILE || patch -p1 -N < $ACJOB_PATCH_FILE || echo [acjob-patch] FAILED; }; echo [acjob-patch] done; echo 1; sleep Infinity;
+```
+
+| 点 | 说明 |
+|---|---|
+| 优先 `git apply` | 失败（已打过 / 上下文不匹配）再退回 `patch -p1 -N`（`-N` = 已应用的 hunk 跳过） |
+| **不会阻止容器启动** | 失败只打印 `[acjob-patch] FAILED`，容器照常 `sleep Infinity`，方便进去排查 |
+| 看结果 | `kubectl logs <pod> -n <ns> \| grep acjob-patch` |
+| 验证是否生效 | `kubectl exec <pod> -n <ns> -- bash -c 'cd /vllm-workspace/vllm-ascend && git diff --stat'` |
+| 镜像要求 | 目标目录要存在（0.27 / 0.35 镜像都是 `/vllm-workspace/vllm-ascend`）；`git` 或 `patch` 至少有一个 |
+| 想换目标目录 | 用 `ACJOB_PATCH_DIR=/path/to/repo` |
 
 ## 常见问题
 
